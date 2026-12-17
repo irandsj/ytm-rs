@@ -266,18 +266,42 @@ fn songs(app: &mut App, ui: &mut Ui, w: f32) {
         ui.add_space(6.0);
         loader(ui);
     }
+    // Each song found can be heard first, to be sure it's the right one.
+    let current = app.current().map(|c| c.id.clone());
+    let sounding = app.playing() || app.buffering;
     let mut add = None;
+    let mut listen = None;
     for (i, t) in app.maker.found.iter().enumerate() {
         let picked = app.maker.seeds.iter().any(|s| s.id == t.id);
+        let this = current.as_deref() == Some(t.id.as_str());
         ui.horizontal(|ui| {
-            ui.set_min_height(30.0);
-            if ui.add_enabled_ui(!full && !picked, |ui| icon_button(ui, icon::LIST_PLUS, 16.0, crate::tr!("maker-add-song"), picked)).inner.clicked() {
-                add = Some(i);
+            ui.set_min_height(36.0);
+            ui.set_max_width(w);
+            let (glyph, tip) = if this && sounding { (icon::PAUSE, crate::tr!("ui-pause")) } else { (icon::PLAY, crate::tr!("maker-listen")) };
+            if icon_button(ui, glyph, 18.0, tip, this).clicked() {
+                listen = Some((i, this));
             }
             ui.add_space(4.0);
-            ui.label(RichText::new(super::widgets::song_name(&t.title, t.explicit)).font(theme::semibold(13.5)).color(theme::text()));
+            let accent = ui.ctx().data(|d| d.get_temp::<egui::Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+            let color = if this { accent } else { theme::text() };
+            let name = ui.add(egui::Label::new(RichText::new(super::widgets::song_name(&t.title, t.explicit)).font(theme::semibold(13.5)).color(color)).sense(egui::Sense::click()));
+            if name.on_hover_text(crate::tr!("maker-listen")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                listen = Some((i, this));
+            }
             ui.label(RichText::new(t.artist_line()).font(theme::regular(13.0)).color(theme::text_dim()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if picked { crate::tr!("maker-added") } else { crate::tr!("maker-add") };
+                let glyph = if picked { icon::CHECK } else { icon::LIST_PLUS };
+                if ui.add_enabled_ui(!full && !picked, |ui| pill(ui, label, Some(glyph), false)).inner.on_hover_text(crate::tr!("maker-add-song")).clicked() {
+                    add = Some(i);
+                }
+            });
         });
+    }
+    match listen {
+        Some((_, true)) => app.actions.push(Action::TogglePlay),
+        Some((i, false)) => app.actions.push(Action::Play(vec![app.maker.found[i].clone()], 0)),
+        None => {}
     }
     if let Some(i) = add {
         let t = app.maker.found[i].clone();

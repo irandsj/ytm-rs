@@ -25,3 +25,6 @@ maker-songs-title = Or base it on songs
 maker-songs-hint = Search for a song and press Enter
 maker-add-playing = Add the song playing
 maker-add-song = Add this song
+maker-listen = Listen first
+maker-add = Add
+maker-added = Added

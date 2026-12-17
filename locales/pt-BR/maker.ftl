@@ -25,3 +25,6 @@ maker-songs-title = Ou com base em músicas
 maker-songs-hint = Procure uma música e aperte Enter
 maker-add-playing = Música tocando agora
 maker-add-song = Adicionar esta música
+maker-listen = Ouvir antes
+maker-add = Adicionar
+maker-added = Adicionada
