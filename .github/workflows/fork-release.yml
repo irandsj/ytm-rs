@@ -63,6 +63,7 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     env:
       TAG: ${{ needs.check.outputs.tag }}
     steps:
@@ -89,6 +90,7 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: windows-latest
+    timeout-minutes: 90
     env:
       TAG: ${{ needs.check.outputs.tag }}
     steps:
