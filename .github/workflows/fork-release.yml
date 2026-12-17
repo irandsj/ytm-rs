@@ -94,6 +94,10 @@ jobs:
     env:
       TAG: ${{ needs.check.outputs.tag }}
     steps:
+      # The recorded resolutions in .github/fork/rr-cache are for LF line endings.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
