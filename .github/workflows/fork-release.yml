@@ -1,0 +1,179 @@
+name: Fork release
+
+# This fork is ytm-rs with the Make playlist tab ("Criar playlist") and the updater
+# pointed here. Every day, when grapedjuice/ytm-rs has a release this fork hasn't built,
+# this puts the fork's commits on top of it (.github/fork/rebase.sh), runs the tests,
+# builds the Windows installer and publishes it here under the same version, so the
+# installed app updates from here as it would from ytm-rs. If the commits don't go on
+# cleanly, or the tests or the build fail, nothing is published and an issue says so.
+#
+# Run by hand with a tag (e.g. v0.4.3) to build that release again.
+on:
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "ytm-rs tag to build (empty: the newest release, if not built yet)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.c.outputs.tag }}
+      build: ${{ steps.c.outputs.build }}
+    steps:
+      # GitHub turns a public repository's scheduled runs off after 60 days without
+      # activity; turning it on again each day keeps it going.
+      - name: Keep the daily run on
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/fork-release.yml/enable" || true
+
+      - id: c
+        env:
+          ASKED: ${{ inputs.tag }}
+        run: |
+          tag="$ASKED"
+          if [ -z "$tag" ]; then
+            tag=$(gh api repos/grapedjuice/ytm-rs/releases/latest --jq .tag_name)
+            if gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "$tag is built already"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "Building $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Put the fork's commits on the release
+        run: bash .github/fork/rebase.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev
+
+      - name: Test
+        run: cargo test --locked
+
+  windows:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Put the fork's commits on the release
+        shell: bash
+        run: bash .github/fork/rebase.sh
+
+      - name: Version
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          cargo_ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "$cargo_ver" = "$v" ] || { echo "Cargo.toml says $cargo_ver, tag $TAG"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "YTM_VERSION=$v" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" installer\ytm-rs.iss
+          if ($LASTEXITCODE) { exit 1 }
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release
+          path: |
+            installer/Output/ytm-rs-setup-${{ env.VERSION }}.exe
+            fork.patch
+          if-no-files-found: error
+
+  publish:
+    needs: [check, test, windows]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: release
+
+      - name: Publish
+        run: |
+          v="${TAG#v}"
+          {
+            echo "ytm-rs $v (grapedjuice/ytm-rs) com a aba **Criar playlist** por cima. O app instalado se atualiza por aqui."
+            echo
+            echo "---"
+            echo
+            gh api "repos/grapedjuice/ytm-rs/releases/tags/$TAG" --jq .body || true
+          } > notes.md
+          # Built again: the new files take the old ones' place.
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "installer/Output/ytm-rs-setup-$v.exe" fork.patch --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" "installer/Output/ytm-rs-setup-$v.exe" fork.patch \
+              -R "${{ github.repository }}" --target "${{ github.event.repository.default_branch }}" \
+              --title "ytm-rs $v + Criar playlist" --notes-file notes.md --latest
+          fi
+
+  tell:
+    needs: [check, test, windows, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open an issue
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          title="A versão $TAG não foi publicada no fork"
+          run="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if gh issue list -R "${{ github.repository }}" --state open --search "\"$title\" in:title" --json number --jq '.[0].number' | grep -q .; then
+            echo "already open"
+            exit 0
+          fi
+          gh issue create -R "${{ github.repository }}" --title "$title" --body "A aba Criar playlist não encaixou na versão nova do ytm-rs, ou os testes ou a compilação falharam. O app instalado continua na versão anterior. Detalhes: $run"
