@@ -42,6 +42,8 @@ pub enum Req {
     MakePlaylist { source: crate::playlist_maker::Source, size: usize, seed: u64, round: u64 },
     /// Songs to base Make playlist on, searched signed out; `round` as above.
     MakerSearch { query: String, round: u64 },
+    /// Songs like one picked for Make playlist (the start of its radio, signed out).
+    MakerRelated { video_id: String, round: u64 },
     Search(String),
     /// A search sent signed out even when signed in (the Spotify import's Search buttons).
     SearchSignedOut(String),
@@ -186,6 +188,7 @@ impl Req {
             Req::Mood(_) => crate::tr!("nav-mood-genres"),
             Req::MakePlaylist { .. } => crate::tr!("nav-make-playlist"),
             Req::MakerSearch { .. } => crate::tr!("settings-search"),
+            Req::MakerRelated { .. } => crate::tr!("nav-make-playlist"),
             Req::Search(_) | Req::SearchSignedOut(_) | Req::SearchIn { .. } | Req::SearchMore { .. } => crate::tr!("settings-search"),
             Req::Suggest { .. } => crate::tr!("settings-search"),
             Req::ForgetSearch(_) => crate::tr!("nav-remove-recent-search"),
@@ -612,6 +615,8 @@ pub enum Resp {
     PlaylistMade { round: u64, tracks: Option<Vec<Track>> },
     /// Songs found to base Make playlist on.
     MakerFound { round: u64, tracks: Vec<Track> },
+    /// Songs like the one picked last for Make playlist.
+    MakerRelated { round: u64, tracks: Vec<Track> },
     PlaylistChanged { id: String, change: PlaylistChange },
     /// Songs (`video_ids`) weren't taken out of this playlist, though they've left it here
     /// already.
@@ -1604,6 +1609,17 @@ impl Backend {
                     }
                 },
                 // Signed out: picking songs shouldn't fill the account's search history.
+                Req::MakerRelated { video_id, round } => match ytm::radio(api, &video_id, None, false, 12).await {
+                    Ok(mut tracks) => {
+                        tracks.retain(|t| t.id != video_id);
+                        tracks.truncate(10);
+                        Resp::MakerRelated { round, tracks }
+                    }
+                    Err(e) => {
+                        log::warn!("make playlist related: {e:#}");
+                        Resp::MakerRelated { round, tracks: Vec::new() }
+                    }
+                },
                 Req::MakerSearch { query, round } => match ytm::search_songs(api, &query, false).await {
                     Ok(mut tracks) => {
                         tracks.truncate(6);

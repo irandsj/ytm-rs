@@ -24,6 +24,11 @@ pub struct Maker {
     found: Vec<Track>,
     search_round: u64,
     searching: bool,
+    /// Songs like the one added last, and its title.
+    related: Vec<Track>,
+    related_to: String,
+    related_round: u64,
+    finding_related: bool,
     size: usize,
     /// The newest request's number; older answers are dropped.
     round: u64,
@@ -43,6 +48,10 @@ impl Default for Maker {
             found: Vec::new(),
             search_round: 0,
             searching: false,
+            related: Vec::new(),
+            related_to: String::new(),
+            related_round: 0,
+            finding_related: false,
             size: SIZES[1],
             round: 0,
             building: false,
@@ -84,14 +93,24 @@ impl Maker {
         }
     }
 
-    /// Base the playlist on this song too (up to `MAX_SEEDS`): a style or words picked
-    /// before give way.
-    fn add_seed(&mut self, t: Track) {
-        if self.seeds.len() < MAX_SEEDS && !self.seeds.iter().any(|s| s.id == t.id) {
-            self.seeds.push(t);
-            self.style = None;
-            self.words.clear();
+    /// Songs like the one added last, for the newest ask.
+    pub(super) fn on_related(&mut self, round: u64, tracks: Vec<Track>) {
+        if round == self.related_round {
+            self.finding_related = false;
+            self.related = tracks;
         }
+    }
+
+    /// Base the playlist on this song too (up to `MAX_SEEDS`): a style or words picked
+    /// before give way. Says whether it was added.
+    fn add_seed(&mut self, t: Track) -> bool {
+        if self.seeds.len() >= MAX_SEEDS || self.seeds.iter().any(|s| s.id == t.id) {
+            return false;
+        }
+        self.seeds.push(t);
+        self.style = None;
+        self.words.clear();
+        true
     }
 
     /// The songs for the newest request, or that it found none.
@@ -222,6 +241,61 @@ fn choose(app: &mut App, ui: &mut Ui, w: f32) {
     }
 }
 
+/// Add a song to base it on, and show songs like it to add next.
+fn add_seed(app: &mut App, t: Track) {
+    let (id, title) = (t.id.clone(), t.title.clone());
+    if app.maker.add_seed(t) {
+        app.maker.related_round += 1;
+        app.maker.related.clear();
+        app.maker.related_to = title;
+        app.maker.finding_related = true;
+        app.backend.request(Req::MakerRelated { video_id: id, round: app.maker.related_round });
+    }
+}
+
+/// Rows of songs to hear first (Play / Pause, or a click on the name) and to add; gives
+/// the one whose Add was clicked.
+fn song_rows(app: &mut App, ui: &mut Ui, w: f32, list: &[Track]) -> Option<Track> {
+    let full = app.maker.seeds.len() >= MAX_SEEDS;
+    let current = app.current().map(|c| c.id.clone());
+    let sounding = app.playing() || app.buffering;
+    let accent = ui.ctx().data(|d| d.get_temp::<egui::Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let mut add = None;
+    let mut listen = None;
+    for t in list {
+        let picked = app.maker.seeds.iter().any(|s| s.id == t.id);
+        let this = current.as_deref() == Some(t.id.as_str());
+        ui.horizontal(|ui| {
+            ui.set_min_height(36.0);
+            ui.set_max_width(w);
+            let (glyph, tip) = if this && sounding { (icon::PAUSE, crate::tr!("ui-pause")) } else { (icon::PLAY, crate::tr!("maker-listen")) };
+            if icon_button(ui, glyph, 18.0, tip, this).clicked() {
+                listen = Some((t, this));
+            }
+            ui.add_space(4.0);
+            let color = if this { accent } else { theme::text() };
+            let name = ui.add(egui::Label::new(RichText::new(super::widgets::song_name(&t.title, t.explicit)).font(theme::semibold(13.5)).color(color)).sense(Sense::click()));
+            if name.on_hover_text(crate::tr!("maker-listen")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                listen = Some((t, this));
+            }
+            ui.label(RichText::new(t.artist_line()).font(theme::regular(13.0)).color(theme::text_dim()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if picked { crate::tr!("maker-added") } else { crate::tr!("maker-add") };
+                let glyph = if picked { icon::CHECK } else { icon::LIST_PLUS };
+                if ui.add_enabled_ui(!full && !picked, |ui| pill(ui, label, Some(glyph), false)).inner.on_hover_text(crate::tr!("maker-add-song")).clicked() {
+                    add = Some(t.clone());
+                }
+            });
+        });
+    }
+    match listen {
+        Some((_, true)) => app.actions.push(Action::TogglePlay),
+        Some((t, false)) => app.actions.push(Action::Play(vec![t.clone()], 0)),
+        None => {}
+    }
+    add
+}
+
 /// Base it on songs: search for them, or take the one playing.
 fn songs(app: &mut App, ui: &mut Ui, w: f32) {
     section_label(ui, crate::tr!("maker-songs-title"), Some(&format!("{}/{MAX_SEEDS}", app.maker.seeds.len())));
@@ -253,7 +327,7 @@ fn songs(app: &mut App, ui: &mut Ui, w: f32) {
         if let Some(t) = playing
             && ui.add_enabled_ui(!full, |ui| pill(ui, crate::tr!("maker-add-playing"), Some(icon::PLAY), false)).inner.clicked()
         {
-            app.maker.add_seed(t);
+            add_seed(app, t);
         }
     });
     let query = app.maker.query.trim().to_owned();
@@ -267,45 +341,32 @@ fn songs(app: &mut App, ui: &mut Ui, w: f32) {
         loader(ui);
     }
     // Each song found can be heard first, to be sure it's the right one.
-    let current = app.current().map(|c| c.id.clone());
-    let sounding = app.playing() || app.buffering;
-    let mut add = None;
-    let mut listen = None;
-    for (i, t) in app.maker.found.iter().enumerate() {
-        let picked = app.maker.seeds.iter().any(|s| s.id == t.id);
-        let this = current.as_deref() == Some(t.id.as_str());
-        ui.horizontal(|ui| {
-            ui.set_min_height(36.0);
-            ui.set_max_width(w);
-            let (glyph, tip) = if this && sounding { (icon::PAUSE, crate::tr!("ui-pause")) } else { (icon::PLAY, crate::tr!("maker-listen")) };
-            if icon_button(ui, glyph, 18.0, tip, this).clicked() {
-                listen = Some((i, this));
-            }
-            ui.add_space(4.0);
-            let accent = ui.ctx().data(|d| d.get_temp::<egui::Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
-            let color = if this { accent } else { theme::text() };
-            let name = ui.add(egui::Label::new(RichText::new(super::widgets::song_name(&t.title, t.explicit)).font(theme::semibold(13.5)).color(color)).sense(egui::Sense::click()));
-            if name.on_hover_text(crate::tr!("maker-listen")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                listen = Some((i, this));
-            }
-            ui.label(RichText::new(t.artist_line()).font(theme::regular(13.0)).color(theme::text_dim()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if picked { crate::tr!("maker-added") } else { crate::tr!("maker-add") };
-                let glyph = if picked { icon::CHECK } else { icon::LIST_PLUS };
-                if ui.add_enabled_ui(!full && !picked, |ui| pill(ui, label, Some(glyph), false)).inner.on_hover_text(crate::tr!("maker-add-song")).clicked() {
-                    add = Some(i);
-                }
-            });
-        });
+    let found = app.maker.found.clone();
+    if let Some(t) = song_rows(app, ui, w, &found) {
+        add_seed(app, t);
     }
-    match listen {
-        Some((_, true)) => app.actions.push(Action::TogglePlay),
-        Some((i, false)) => app.actions.push(Action::Play(vec![app.maker.found[i].clone()], 0)),
-        None => {}
+    related(app, ui, w);
+}
+
+/// Songs like the one added last, to add with one click.
+fn related(app: &mut App, ui: &mut Ui, w: f32) {
+    if app.maker.related_to.is_empty() || app.maker.seeds.is_empty() {
+        return;
     }
-    if let Some(i) = add {
-        let t = app.maker.found[i].clone();
-        app.maker.add_seed(t);
+    let title = crate::tr!("maker-related", song = app.maker.related_to.clone());
+    section_label(ui, &title, None);
+    ui.add_space(4.0);
+    if app.maker.finding_related {
+        loader(ui);
+        return;
+    }
+    let list: Vec<Track> = app.maker.related.iter().filter(|t| !app.maker.seeds.iter().any(|s| s.id == t.id)).take(5).cloned().collect();
+    if list.is_empty() {
+        dim(ui, crate::tr!("maker-no-related"));
+        return;
+    }
+    if let Some(t) = song_rows(app, ui, w, &list) {
+        add_seed(app, t);
     }
 }
 

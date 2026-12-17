@@ -28,3 +28,5 @@ maker-add-song = Add this song
 maker-listen = Listen first
 maker-add = Add
 maker-added = Added
+maker-related = Like "{ $song }"
+maker-no-related = No similar songs found.

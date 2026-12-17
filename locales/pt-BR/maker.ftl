@@ -28,3 +28,5 @@ maker-add-song = Adicionar esta música
 maker-listen = Ouvir antes
 maker-add = Adicionar
 maker-added = Adicionada
+maker-related = Parecidas com "{ $song }"
+maker-no-related = Não achei músicas parecidas.
