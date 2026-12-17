@@ -22,6 +22,7 @@ mod jam;
 mod karaoke;
 mod lists;
 mod lyric_prefs;
+mod maker;
 mod mini;
 mod notes;
 mod presence;
@@ -95,6 +96,8 @@ pub enum Page {
     Transfer,
     /// Listen together.
     Jam,
+    /// Make a playlist from a style or your own words.
+    MakePlaylist,
 }
 
 #[derive(Clone, Copy, PartialEq, Hash, Debug)]
@@ -979,6 +982,7 @@ pub struct App {
     recognizing: recognize::Recognizing,
     /// Listen together: the room we're in, if any.
     jam: jam::Session,
+    maker: maker::Maker,
     signing_in: Arc<AtomicBool>,
     cookie_import_open: bool,
     cookie_input: String,
@@ -1536,6 +1540,7 @@ impl App {
             recognize: crate::recognize::Recognizer::new(),
             recognizing: Default::default(),
             jam: Default::default(),
+            maker: Default::default(),
             toast: None,
             toast_after_unlike: None,
             undo: None,
@@ -1795,6 +1800,8 @@ impl App {
                 Some(Req::Home(None))
             }
             Page::Explore => Some(Req::Explore(self.preferred_artist_ids())),
+            // Its styles are Explore's Moods & genres.
+            Page::MakePlaylist if self.explore.is_none() => Some(Req::Explore(self.preferred_artist_ids())),
             Page::Mood(p) if self.mood.as_ref().is_none_or(|m| &m.params != p) => Some(Req::Mood(p.clone())),
             Page::Search(q) if self.search.as_ref().is_none_or(|s| &s.query != q) => Some(self.search_req(q)),
             Page::Album(id) | Page::Playlist(id) => {
@@ -1828,7 +1835,7 @@ impl App {
         // The spinner is only for a page with nothing to show yet.
         let cached = match &self.page {
             Page::Home => self.home.is_some(),
-            Page::Explore => self.explore.is_some(),
+            Page::Explore | Page::MakePlaylist => self.explore.is_some(),
             Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
             Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
             Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),

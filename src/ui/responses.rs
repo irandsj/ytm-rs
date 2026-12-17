@@ -680,6 +680,10 @@ impl App {
                 });
                 self.go(Page::Playlist(id));
             }
+            Resp::PlaylistMade { round, tracks } => {
+                self.maker.on_made(round, tracks);
+                self.loading = false;
+            }
             Resp::PlaylistChanged { id, change } => self.on_playlist_changed(id, change),
             Resp::Subscribed { channel_id, on, ok } => {
                 // As it now stands, over a reload fetched before the change.

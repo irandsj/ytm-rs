@@ -37,6 +37,9 @@ pub enum Req {
     Explore(Vec<String>),
     /// A Moods & genres category, by its browse params.
     Mood(String),
+    /// Songs for Make playlist's preview; `round` comes back with them, so an older
+    /// answer can't replace a newer one.
+    MakePlaylist { source: crate::playlist_maker::Source, size: usize, seed: u64, round: u64 },
     Search(String),
     /// A search sent signed out even when signed in (the Spotify import's Search buttons).
     SearchSignedOut(String),
@@ -179,6 +182,7 @@ impl Req {
             Req::MoreQuickPicks(_) => crate::tr!("nav-quick-picks"),
             Req::Explore(_) => crate::tr!("nav-explore"),
             Req::Mood(_) => crate::tr!("nav-mood-genres"),
+            Req::MakePlaylist { .. } => crate::tr!("nav-make-playlist"),
             Req::Search(_) | Req::SearchSignedOut(_) | Req::SearchIn { .. } | Req::SearchMore { .. } => crate::tr!("settings-search"),
             Req::Suggest { .. } => crate::tr!("settings-search"),
             Req::ForgetSearch(_) => crate::tr!("nav-remove-recent-search"),
@@ -601,6 +605,8 @@ pub enum Resp {
     /// A subscribe or unsubscribe went through (`ok`), or didn't.
     Subscribed { channel_id: String, on: bool, ok: bool },
     PlaylistCreated { id: String, songs: usize },
+    /// Make playlist's songs, `None` when none could be found.
+    PlaylistMade { round: u64, tracks: Option<Vec<Track>> },
     PlaylistChanged { id: String, change: PlaylistChange },
     /// Songs (`video_ids`) weren't taken out of this playlist, though they've left it here
     /// already.
@@ -1584,6 +1590,14 @@ impl Backend {
                 }
                 Req::Explore(preferred_artists) => self.explore(&preferred_artists, me).await?,
                 Req::Mood(params) => Resp::Mood(ytm::mood(api, &params, me).await?),
+                // Its failure is the page's to show (its button stops spinning), not a toast.
+                Req::MakePlaylist { source, size, seed, round } => match crate::playlist_maker::make(api, &source, size, me, seed).await {
+                    Ok(tracks) => Resp::PlaylistMade { round, tracks: Some(tracks) },
+                    Err(e) => {
+                        log::warn!("make playlist: {e:#}");
+                        Resp::PlaylistMade { round, tracks: None }
+                    }
+                },
                 Req::Search(query) => self.search(query, me).await?,
                 Req::SearchSignedOut(query) => self.search(query, false).await?,
                 Req::SearchIn { query, scope } => Resp::SearchIn(search_in(ytm::search_in(api, &query, scope).await?, query, scope)),

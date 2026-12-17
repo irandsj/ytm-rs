@@ -59,6 +59,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
             Page::Settings => {}
             Page::Transfer => super::transfer::page(app, ui, now),
             Page::Jam => super::jam::page(app, ui),
+            Page::MakePlaylist => super::maker::page(app, ui),
         }
         ui.add_space(40.0 + insets[1]);
     });
