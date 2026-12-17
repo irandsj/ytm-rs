@@ -40,6 +40,8 @@ pub enum Req {
     /// Songs for Make playlist's preview; `round` comes back with them, so an older
     /// answer can't replace a newer one.
     MakePlaylist { source: crate::playlist_maker::Source, size: usize, seed: u64, round: u64 },
+    /// Songs to base Make playlist on, searched signed out; `round` as above.
+    MakerSearch { query: String, round: u64 },
     Search(String),
     /// A search sent signed out even when signed in (the Spotify import's Search buttons).
     SearchSignedOut(String),
@@ -183,6 +185,7 @@ impl Req {
             Req::Explore(_) => crate::tr!("nav-explore"),
             Req::Mood(_) => crate::tr!("nav-mood-genres"),
             Req::MakePlaylist { .. } => crate::tr!("nav-make-playlist"),
+            Req::MakerSearch { .. } => crate::tr!("settings-search"),
             Req::Search(_) | Req::SearchSignedOut(_) | Req::SearchIn { .. } | Req::SearchMore { .. } => crate::tr!("settings-search"),
             Req::Suggest { .. } => crate::tr!("settings-search"),
             Req::ForgetSearch(_) => crate::tr!("nav-remove-recent-search"),
@@ -607,6 +610,8 @@ pub enum Resp {
     PlaylistCreated { id: String, songs: usize },
     /// Make playlist's songs, `None` when none could be found.
     PlaylistMade { round: u64, tracks: Option<Vec<Track>> },
+    /// Songs found to base Make playlist on.
+    MakerFound { round: u64, tracks: Vec<Track> },
     PlaylistChanged { id: String, change: PlaylistChange },
     /// Songs (`video_ids`) weren't taken out of this playlist, though they've left it here
     /// already.
@@ -1596,6 +1601,17 @@ impl Backend {
                     Err(e) => {
                         log::warn!("make playlist: {e:#}");
                         Resp::PlaylistMade { round, tracks: None }
+                    }
+                },
+                // Signed out: picking songs shouldn't fill the account's search history.
+                Req::MakerSearch { query, round } => match ytm::search_songs(api, &query, false).await {
+                    Ok(mut tracks) => {
+                        tracks.truncate(6);
+                        Resp::MakerFound { round, tracks }
+                    }
+                    Err(e) => {
+                        log::warn!("make playlist search: {e:#}");
+                        Resp::MakerFound { round, tracks: Vec::new() }
                     }
                 },
                 Req::Search(query) => self.search(query, me).await?,

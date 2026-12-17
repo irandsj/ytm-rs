@@ -18,7 +18,12 @@ pub enum Source {
     Mood(String),
     /// The listener's own words, searched.
     Words(String),
+    /// Songs picked by the listener: the playlist opens with them, then their radios.
+    Songs(Vec<Track>),
 }
+
+/// Songs one playlist can be based on at most.
+pub const MAX_SEEDS: usize = 5;
 
 /// Sizes offered.
 pub const SIZES: [usize; 3] = [25, 50, 100];
@@ -32,7 +37,18 @@ const PER_LIST: usize = 80;
 pub async fn make(api: &Api, source: &Source, size: usize, me: bool, seed: u64) -> anyhow::Result<Vec<Track>> {
     let mut lists: Vec<Vec<Track>> = Vec::new();
     let mut playlist_ids: Vec<String> = Vec::new();
+    let mut seeds: &[Track] = &[];
     match source {
+        Source::Songs(picked) => {
+            seeds = picked;
+            let radios = join_all(picked.iter().map(|t| ytm::radio(api, &t.id, None, me, size.min(100)))).await;
+            for r in radios {
+                match r {
+                    Ok(r) => lists.push(r),
+                    Err(e) => log::warn!("make playlist: a song's radio didn't load: {e:#}"),
+                }
+            }
+        }
         Source::Mood(params) => {
             let page = ytm::mood(api, params, me).await?;
             for shelf in page.shelves {
@@ -76,21 +92,29 @@ pub async fn make(api: &Api, source: &Source, size: usize, me: bool, seed: u64) 
             Err(e) => log::warn!("make playlist: a list didn't load: {e:#}"),
         }
     }
-    let songs = mix(lists, size, seed);
-    anyhow::ensure!(!songs.is_empty(), "no songs found");
+    let songs = mix_after(seeds, lists, size, seed);
+    anyhow::ensure!(songs.len() > seeds.len(), "no songs found");
     Ok(songs)
 }
 
 /// Up to `size` songs taken in turn from each list (each list shuffled first, so a new
 /// seed picks other songs), no song twice, then shuffled together.
-pub fn mix(mut lists: Vec<Vec<Track>>, size: usize, seed: u64) -> Vec<Track> {
+#[cfg(test)]
+pub fn mix(lists: Vec<Vec<Track>>, size: usize, seed: u64) -> Vec<Track> {
+    mix_after(&[], lists, size, seed)
+}
+
+/// [`mix`] after `first`: they open the playlist in their order, and none of them comes
+/// again among the rest.
+pub fn mix_after(first: &[Track], mut lists: Vec<Vec<Track>>, size: usize, seed: u64) -> Vec<Track> {
     let mut rng = Rng(seed | 1);
     for l in &mut lists {
         l.retain(|t| !t.id.is_empty() && !t.title.is_empty());
         rng.shuffle(l);
     }
-    let mut ids = HashSet::new();
-    let mut names = HashSet::new();
+    let mut ids: HashSet<String> = first.iter().map(|t| t.id.clone()).collect();
+    let mut names: HashSet<String> = first.iter().map(name_key).collect();
+    let size = size.saturating_sub(first.len());
     let mut out = Vec::new();
     let mut iters: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
     'outer: while out.len() < size {
@@ -111,7 +135,7 @@ pub fn mix(mut lists: Vec<Vec<Track>>, size: usize, seed: u64) -> Vec<Track> {
         }
     }
     rng.shuffle(&mut out);
-    out
+    first.iter().cloned().chain(out).collect()
 }
 
 /// A song's title and first artist, lowercased, with what's in brackets dropped
@@ -209,6 +233,17 @@ mod tests {
         let one = ids(&mix(vec![a.clone()], 10, 1)).join(",");
         let two = ids(&mix(vec![a], 10, 2)).join(",");
         assert_ne!(one, two);
+    }
+
+    #[test]
+    fn picked_songs_open_the_list_once_and_count_in_the_size() {
+        let picked = vec![song("p1", "Picked", "Me"), song("p2", "Also picked", "Me")];
+        let radio = vec![song("p1", "Picked", "Me"), song("p1v", "Picked (Live)", "me"), song("r1", "R1", "X"), song("r2", "R2", "X"), song("r3", "R3", "X")];
+        let out = mix_after(&picked, vec![radio], 4, 5);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].id, "p1");
+        assert_eq!(out[1].id, "p2");
+        assert!(out[2..].iter().all(|t| t.id.starts_with('r')));
     }
 
     #[test]

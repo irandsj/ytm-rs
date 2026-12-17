@@ -21,3 +21,7 @@ maker-play = Tocar
 maker-again = Montar de novo
 maker-remove = Tirar da lista
 maker-sign-in = Entre na sua conta para salvar.
+maker-songs-title = Ou com base em músicas
+maker-songs-hint = Procure uma música e aperte Enter
+maker-add-playing = Música tocando agora
+maker-add-song = Adicionar esta música

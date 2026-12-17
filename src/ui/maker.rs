@@ -10,13 +10,20 @@ use super::widgets::{chip, icon_button, loader, pill};
 use super::{Action, App, Dialog};
 use crate::backend::Req;
 use crate::model::Track;
-use crate::playlist_maker::{SIZES, Source, new_seed};
+use crate::playlist_maker::{MAX_SEEDS, SIZES, Source, new_seed};
 use crate::theme::{self, icon};
 
 pub struct Maker {
     /// The style picked: its browse params and title.
     style: Option<(String, String)>,
     words: String,
+    /// Songs picked to base it on.
+    seeds: Vec<Track>,
+    /// The song search, and what it found.
+    query: String,
+    found: Vec<Track>,
+    search_round: u64,
+    searching: bool,
     size: usize,
     /// The newest request's number; older answers are dropped.
     round: u64,
@@ -28,12 +35,29 @@ pub struct Maker {
 
 impl Default for Maker {
     fn default() -> Self {
-        Self { style: None, words: String::new(), size: SIZES[1], round: 0, building: false, failed: false, tracks: Vec::new(), name: String::new() }
+        Self {
+            style: None,
+            words: String::new(),
+            seeds: Vec::new(),
+            query: String::new(),
+            found: Vec::new(),
+            search_round: 0,
+            searching: false,
+            size: SIZES[1],
+            round: 0,
+            building: false,
+            failed: false,
+            tracks: Vec::new(),
+            name: String::new(),
+        }
     }
 }
 
 impl Maker {
     fn source(&self) -> Option<Source> {
+        if !self.seeds.is_empty() {
+            return Some(Source::Songs(self.seeds.clone()));
+        }
         let words = self.words.trim();
         if !words.is_empty() {
             return Some(Source::Words(words.to_owned()));
@@ -42,11 +66,32 @@ impl Maker {
     }
 
     fn label(&self) -> String {
+        if let Some(first) = self.seeds.first() {
+            return first.title.clone();
+        }
         let words = self.words.trim();
         if !words.is_empty() {
             return words.to_owned();
         }
         self.style.as_ref().map(|(_, title)| browse_label(title).to_owned()).unwrap_or_default()
+    }
+
+    /// Songs the search found, for the newest search.
+    pub(super) fn on_found(&mut self, round: u64, tracks: Vec<Track>) {
+        if round == self.search_round {
+            self.searching = false;
+            self.found = tracks;
+        }
+    }
+
+    /// Base the playlist on this song too (up to `MAX_SEEDS`): a style or words picked
+    /// before give way.
+    fn add_seed(&mut self, t: Track) {
+        if self.seeds.len() < MAX_SEEDS && !self.seeds.iter().any(|s| s.id == t.id) {
+            self.seeds.push(t);
+            self.style = None;
+            self.words.clear();
+        }
     }
 
     /// The songs for the newest request, or that it found none.
@@ -117,10 +162,12 @@ fn choose(app: &mut App, ui: &mut Ui, w: f32) {
         Some(e) if e.moods.is_empty() => dim(ui, crate::tr!("maker-no-styles")),
         Some(e) => {
             let mut picked = None;
+            // A style YouTube Music lists in two groups (Genres and a country's own) shows once.
+            let mut shown = std::collections::HashSet::new();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for m in e.moods.iter().flat_map(|g| &g.moods) {
-                    let on = app.maker.style.as_ref().is_some_and(|(p, _)| *p == m.params) && app.maker.words.trim().is_empty();
+                for m in e.moods.iter().flat_map(|g| &g.moods).filter(|m| shown.insert(browse_label(&m.title).to_lowercase())) {
+                    let on = app.maker.style.as_ref().is_some_and(|(p, _)| *p == m.params) && app.maker.words.trim().is_empty() && app.maker.seeds.is_empty();
                     if chip(ui, browse_label(&m.title), on).clicked() {
                         picked = Some((m.params.clone(), m.title.clone()));
                     }
@@ -129,6 +176,7 @@ fn choose(app: &mut App, ui: &mut Ui, w: f32) {
             if let Some(p) = picked {
                 app.maker.style = Some(p);
                 app.maker.words.clear();
+                app.maker.seeds.clear();
             }
         }
     }
@@ -137,6 +185,12 @@ fn choose(app: &mut App, ui: &mut Ui, w: f32) {
     ui.add_space(6.0);
     let typed = text_box(ui, &mut app.maker.words, crate::tr!("maker-words-hint"), w);
     let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    // Words typed are what it's made from now.
+    if typed.changed() && !app.maker.words.trim().is_empty() {
+        app.maker.seeds.clear();
+    }
+
+    songs(app, ui, w);
 
     section_label(ui, crate::tr!("maker-size"), None);
     ui.add_space(6.0);
@@ -165,6 +219,69 @@ fn choose(app: &mut App, ui: &mut Ui, w: f32) {
     if app.maker.failed {
         ui.add_space(8.0);
         dim(ui, crate::tr!("maker-failed"));
+    }
+}
+
+/// Base it on songs: search for them, or take the one playing.
+fn songs(app: &mut App, ui: &mut Ui, w: f32) {
+    section_label(ui, crate::tr!("maker-songs-title"), Some(&format!("{}/{MAX_SEEDS}", app.maker.seeds.len())));
+    ui.add_space(6.0);
+    let mut drop = None;
+    if !app.maker.seeds.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (i, t) in app.maker.seeds.iter().enumerate() {
+                let label = format!("{} – {}  ×", t.title, t.artist_line());
+                if chip(ui, &label, true).on_hover_text(crate::tr!("maker-remove")).clicked() {
+                    drop = Some(i);
+                }
+            }
+        });
+        ui.add_space(8.0);
+    }
+    if let Some(i) = drop {
+        app.maker.seeds.remove(i);
+    }
+    let full = app.maker.seeds.len() >= MAX_SEEDS;
+    let mut search = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let playing = app.playing_track().cloned();
+        let box_w = (w - if playing.is_some() { 230.0 } else { 0.0 }).max(200.0);
+        let typed = text_box(ui, &mut app.maker.query, crate::tr!("maker-songs-hint"), box_w);
+        search = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(t) = playing
+            && ui.add_enabled_ui(!full, |ui| pill(ui, crate::tr!("maker-add-playing"), Some(icon::PLAY), false)).inner.clicked()
+        {
+            app.maker.add_seed(t);
+        }
+    });
+    let query = app.maker.query.trim().to_owned();
+    if search && !query.is_empty() {
+        app.maker.search_round += 1;
+        app.maker.searching = true;
+        app.backend.request(Req::MakerSearch { query, round: app.maker.search_round });
+    }
+    if app.maker.searching {
+        ui.add_space(6.0);
+        loader(ui);
+    }
+    let mut add = None;
+    for (i, t) in app.maker.found.iter().enumerate() {
+        let picked = app.maker.seeds.iter().any(|s| s.id == t.id);
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
+            if ui.add_enabled_ui(!full && !picked, |ui| icon_button(ui, icon::LIST_PLUS, 16.0, crate::tr!("maker-add-song"), picked)).inner.clicked() {
+                add = Some(i);
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(super::widgets::song_name(&t.title, t.explicit)).font(theme::semibold(13.5)).color(theme::text()));
+            ui.label(RichText::new(t.artist_line()).font(theme::regular(13.0)).color(theme::text_dim()));
+        });
+    }
+    if let Some(i) = add {
+        let t = app.maker.found[i].clone();
+        app.maker.add_seed(t);
     }
 }
 

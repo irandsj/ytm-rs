@@ -680,6 +680,7 @@ impl App {
                 });
                 self.go(Page::Playlist(id));
             }
+            Resp::MakerFound { round, tracks } => self.maker.on_found(round, tracks),
             Resp::PlaylistMade { round, tracks } => {
                 self.maker.on_made(round, tracks);
                 self.loading = false;
